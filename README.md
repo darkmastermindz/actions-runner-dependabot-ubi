@@ -66,13 +66,21 @@ Findings come from reading `dependabot-action` source and vendor docs. None has 
   Name-filtered network list on podman is unconfirmed. `test/api-compat.sh` checks both.
   GitHub's ARC tutorial requires `containerMode.type: dind`. If podman fails, use the stock
   `docker:dind` sidecar and keep the rest.
-- **Blocker: rootless networking.** slirp4netns and pasta need `/dev/net/tun`, which unprivileged pods
-  lack. Options: a device plugin, a privileged sidecar with `hostUsers: false`, Sysbox, or `docker:dind`.
-- **Blocker: memory limit.** Podman rootless memory limits need cgroups v2 with the systemd manager and
-  are ignored with a warning on cgroup v1. `containers.conf` sets `cgroups = "disabled"`; whether the
-  8 GiB limit is then ignored or rejected is unknown.
-- **Package availability:** podman is in `ubi-9-appstream-rpms`. UBI 8 and UBI 10 are unconfirmed; the
-  `build` matrix checks them.
+- **Result (Actions run on GitHub-hosted Ubuntu, podman-in-podman, commit 0f0a314):** on UBI 9 (podman 5.8)
+  and UBI 10 (podman 6.1) all 20 API checks pass, including the 8 GiB `Memory` setting being accepted,
+  but only in the `tun-unmasked` variant: `/dev/net/tun` passed through and `/proc/sys` unmasked.
+  Without the tun device, container start fails (pasta: "Failed to open() /dev/net/tun"). With tun but
+  masked `/proc/sys`, it fails in netavark ("set sysctl ... Read-only file system"). In a pod the
+  equivalent is a tun device plus `procMount: Unmasked` (which needs `hostUsers: false`).
+  The name-filtered network list and the 404 for a missing image both pass. Whether the 8 GiB limit is
+  enforced, rather than accepted, was not checked.
+- **UBI 8 (podman 4.9):** with runc, container create fails ("runtime runc is not compatible with
+  NoCgroups"). With crun (now installed and selected by the image) create passes but start fails
+  ("crun: mount_setattr `/sys`: Function not implemented"). UBI 8 is unresolved.
+- **Still unverified:** the message text for a missing image is "No such image" (capital N);
+  `dependabot-action` pulls only when the error contains lowercase "no such image". Check dockerode.
+- **Package availability:** podman, buildah and skopeo install on UBI 8, 9 and 10. fuse-overlayfs is on
+  all three; passt is on 9 and 10 only.
 - **Untested:** nested rootless podman under `hostUsers: false`, and whether the 50,000-ID subuid range
   is enough.
 - **The updater images stay GitHub's.** This image does not rebuild `dependabot-updater-*`.
