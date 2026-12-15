@@ -46,7 +46,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       UBI: ${{ matrix.ubi }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve runner release
         run: |
@@ -116,7 +116,7 @@ jobs:
       UBI: ${{ matrix.ubi }}
       VARIANT: ${{ matrix.variant }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Prepare rootless podman (hosted Ubuntu)
         if: runner.environment == 'github-hosted'
@@ -190,7 +190,7 @@ jobs:
       UBI: "9"
       HOST_USERS_FALSE: ${{ inputs.host_users_false }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check CRC is installed
         run: |
