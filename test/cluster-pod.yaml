@@ -1,0 +1,61 @@
+# Test pod for an OpenShift cluster (OpenShift Local / CRC, or any cluster with native sidecars,
+# Kubernetes 1.29 or newer). The workflow replaces the __PLACEHOLDERS__ with sed.
+#
+# podman-api runs as a native sidecar (init container with restartPolicy: Always); the test
+# container runs test/api-compat.sh against its socket, then exits, which ends the pod.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dbtest
+  namespace: dbtest
+spec:
+  restartPolicy: Never
+  serviceAccountName: dbtest
+  imagePullSecrets:
+    - name: ghcr
+__HOST_USERS__
+  securityContext:
+    fsGroup: 1001
+  initContainers:
+    - name: podman-api
+      image: __IMAGE__
+      args: ["podman-api"]
+      restartPolicy: Always
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: true
+        seccompProfile: {type: Unconfined}
+        seLinuxOptions: {type: spc_t}
+        capabilities:
+          drop: ["ALL"]
+          add: ["SETUID", "SETGID"]
+      startupProbe:
+        exec:
+          command: ["curl", "-fsS", "--unix-socket", "/var/run/docker.sock", "http://d/_ping"]
+        periodSeconds: 2
+        failureThreshold: 60
+      volumeMounts:
+        - {name: docker-sock, mountPath: /var/run}
+        - {name: containers, mountPath: /home/runner/.local/share/containers}
+  containers:
+    - name: test
+      image: __IMAGE__
+      command: ["/bin/bash", "/test/api-compat.sh"]
+      env:
+        - {name: SOCK, value: /var/run/docker.sock}
+      securityContext:
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      volumeMounts:
+        - {name: docker-sock, mountPath: /var/run}
+        - {name: scripts, mountPath: /test}
+  volumes:
+    - {name: docker-sock, emptyDir: {}}
+    - {name: containers, emptyDir: {}}
+    - name: scripts
+      configMap:
+        name: dbtest-scripts
+        defaultMode: 0555

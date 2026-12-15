@@ -42,16 +42,40 @@ Rebuild on every runner release and on every Container Tools advisory. Promote b
 3. Then enable `hostUsers: false` and repeat.
 4. Then try `PODMAN_STORAGE_DRIVER=overlay` (with `PODMAN_FUSE_OVERLAYFS=1` only if `/dev/fuse` exists).
 
-## Known risks
+## Automated tests
 
-- **Podman API compatibility is unverified.** `dependabot-action` talks to the Docker API with
-  dockerode and, per job, creates a proxy container and an updater container. I have not confirmed
-  that rootless podman's compatibility API handles its network, container and archive calls. GitHub's
-  ARC tutorial requires `containerMode.type: dind`. If podman fails, replace the `podman-api`
-  sidecar with the stock `docker:dind` sidecar from the ARC dind template and keep the rest.
-- **Rootless networking inside a pod** (netavark, slirp4netns or pasta) may need extra settings.
-- **The updater images stay GitHub's.** This image does not rebuild `dependabot-updater-*`; those are
-  pulled (or preloaded) as published.
+`.github/workflows/test.yml` runs on a self-hosted RHEL runner (`[self-hosted, rhel]`, override with the
+`RHEL_RUNS_ON` variable). Set the repository variables `RUNNER_VERSION` and `RUNNER_SHA256` first.
+
+- `build`: builds UBI 8, 9 and 10, smoke-tests the tools and pushes to GHCR.
+- `api-compat`: starts the `podman-api` role with dropped capabilities, then runs `test/api-compat.sh`,
+  which makes the Docker API calls `dependabot-action` makes. Runs with and without `/dev/net/tun`.
+- `cluster` (manual, `run_cluster`): starts OpenShift Local (CRC) and runs `test/cluster-pod.yaml`, which
+  uses `podman-api` as a native sidecar. Needs a KVM runner and the `CRC_PULL_SECRET` secret.
+  Minishift is not used: it runs OpenShift 3.x (Kubernetes about 1.11), which has no native sidecars.
+
+## Known risks and findings
+
+Findings come from reading `dependabot-action` source and vendor docs. None has been run yet.
+
+- **Docker API surface used by `dependabot-action`:** network list (name filter) and create (`Internal`),
+  container create (`NetworkMode`, 8 GiB `Memory`, no bind mounts), network connect, attach, inspect,
+  exec, putArchive, getArchive, start, stop, remove, and image inspect then pull. It only pulls when
+  the error text contains the lowercase string `no such image`. Podman returns HTTP 404 with a capital
+  "No such image"; whether dockerode's lowercase text covers this is unverified.
+  Name-filtered network list on podman is unconfirmed. `test/api-compat.sh` checks both.
+  GitHub's ARC tutorial requires `containerMode.type: dind`. If podman fails, use the stock
+  `docker:dind` sidecar and keep the rest.
+- **Blocker: rootless networking.** slirp4netns and pasta need `/dev/net/tun`, which unprivileged pods
+  lack. Options: a device plugin, a privileged sidecar with `hostUsers: false`, Sysbox, or `docker:dind`.
+- **Blocker: memory limit.** Podman rootless memory limits need cgroups v2 with the systemd manager and
+  are ignored with a warning on cgroup v1. `containers.conf` sets `cgroups = "disabled"`; whether the
+  8 GiB limit is then ignored or rejected is unknown.
+- **Package availability:** podman is in `ubi-9-appstream-rpms`. UBI 8 and UBI 10 are unconfirmed; the
+  `build` matrix checks them.
+- **Untested:** nested rootless podman under `hostUsers: false`, and whether the 50,000-ID subuid range
+  is enough.
+- **The updater images stay GitHub's.** This image does not rebuild `dependabot-updater-*`.
 - **Limits from GitHub:** x64 only; no Dependabot updates on public repositories when using
   self-hosted runners; allow outbound traffic to `dependabot-actions.githubapp.com`.
 - `vfs` storage copies every layer and uses a lot of disk. Set ephemeral-storage requests and limits.
@@ -66,3 +90,4 @@ Rebuild on every runner release and on every Container Tools advisory. Promote b
 - Muse, K. "Using Kubernetes Native Sidecars with GitHub ARC." https://www.kenmuse.com/blog/using-kubernetes-native-sidecars-with-github-arc/
 - Red Hat. "How to use Podman inside of a container." https://www.redhat.com/en/blog/podman-inside-container
 - Kubernetes. "Kubernetes v1.36: User Namespaces in Kubernetes are finally GA." https://kubernetes.io/blog/2026/04/23/kubernetes-v1-36-userns-ga/
+- Red Hat. "OpenShift Local (CodeReady Containers) getting started and requirements." https://developers.redhat.com/products/openshift-local/overview

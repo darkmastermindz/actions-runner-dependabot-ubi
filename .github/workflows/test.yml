@@ -1,0 +1,238 @@
+name: test-runner-image
+
+# Runs on a self-hosted RHEL runner (labels: self-hosted, rhel; override with the repository
+# variable RHEL_RUNS_ON, a JSON array). The runner needs podman (rootless), curl, jq and
+# user namespaces enabled. The optional cluster job also needs `crc` installed and a KVM host.
+#
+# Repository variables:  RUNNER_VERSION, RUNNER_SHA256  (Actions runner release to bake in)
+# Repository secrets:    CRC_PULL_SECRET                (only for the cluster job)
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["README.md"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_cluster:
+        description: "Also run the OpenShift Local (CRC) pod test"
+        type: boolean
+        default: false
+      host_users_false:
+        description: "Set hostUsers: false on the cluster test pod"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Self-hosted runners must not run code from forks.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(vars.RHEL_RUNS_ON || '["self-hosted","rhel"]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ubi: [8, 9, 10]
+    env:
+      RUNNER_VERSION: ${{ vars.RUNNER_VERSION }}
+      RUNNER_SHA256: ${{ vars.RUNNER_SHA256 }}
+      UBI: ${{ matrix.ubi }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check prerequisites
+        run: |
+          test -n "${RUNNER_VERSION}" && test -n "${RUNNER_SHA256}" \
+            || { echo "::error::Set repository variables RUNNER_VERSION and RUNNER_SHA256"; exit 1; }
+          podman --version
+          [[ "$(id -u)" != 0 ]] || echo "::warning::runner is root; rootless behavior is not being tested"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:ubi${UBI}-${GITHUB_SHA}" >> "${GITHUB_ENV}"
+          echo "REGISTRY_AUTH_FILE=${RUNNER_TEMP}/auth.json" >> "${GITHUB_ENV}"
+
+      - name: Build
+        run: |
+          podman build \
+            --build-arg "UBI=${UBI}" \
+            --build-arg "RUNNER_VERSION=${RUNNER_VERSION}" \
+            --build-arg "RUNNER_SHA256=${RUNNER_SHA256}" \
+            -t "${IMAGE}" .
+
+      - name: Smoke test
+        run: |
+          podman run --rm --entrypoint /bin/bash "${IMAGE}" -c '
+            set -e
+            podman --version; buildah --version; skopeo --version
+            /home/runner/bin/Runner.Listener --version
+            id; grep "^runner:" /etc/subuid /etc/subgid
+            rpm -q podman buildah skopeo fuse-overlayfs passt slirp4netns || true
+          '
+
+      - name: Push image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "${GH_TOKEN}" | podman login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          podman push "${IMAGE}"
+
+      - name: Remove credentials
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/auth.json"
+
+  api-compat:
+    needs: build
+    runs-on: ${{ fromJSON(vars.RHEL_RUNS_ON || '["self-hosted","rhel"]') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ubi: [8, 9, 10]
+        # restricted: no tun device, like a plain pod.  tun: /dev/net/tun passed through.
+        variant: [restricted, tun]
+    env:
+      UBI: ${{ matrix.ubi }}
+      VARIANT: ${{ matrix.variant }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pull image
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:ubi${UBI}-${GITHUB_SHA}" >> "${GITHUB_ENV}"
+          echo "NAME=dbapi-${GITHUB_RUN_ID}-${UBI}-${VARIANT}" >> "${GITHUB_ENV}"
+          export REGISTRY_AUTH_FILE="${RUNNER_TEMP}/auth.json"
+          echo "${GH_TOKEN}" | podman login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
+          podman pull "ghcr.io/${GITHUB_REPOSITORY,,}:ubi${UBI}-${GITHUB_SHA}"
+          rm -f "${REGISTRY_AUTH_FILE}"
+
+      - name: Start the podman API sidecar container
+        run: |
+          podman volume create "${NAME}-sock"
+          podman volume create "${NAME}-store"
+          extra=()
+          if [[ "${VARIANT}" == tun ]]; then extra+=(--device /dev/net/tun); fi
+          podman run -d --name "${NAME}" \
+            --security-opt seccomp=unconfined --security-opt label=disable \
+            --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID \
+            ${extra[@]+"${extra[@]}"} \
+            -v "${NAME}-sock:/var/run:U" \
+            -v "${NAME}-store:/home/runner/.local/share/containers:U" \
+            "${IMAGE}" podman-api
+          for _ in $(seq 1 60); do
+            if podman exec "${NAME}" curl -fsS --unix-socket /var/run/docker.sock http://d/_ping >/dev/null 2>&1; then
+              echo "socket is answering"; exit 0
+            fi
+            sleep 2
+          done
+          echo "::error::podman API did not come up"
+          podman logs "${NAME}" | tail -n 50
+          exit 1
+
+      - name: Run API compatibility test
+        run: |
+          set -o pipefail
+          {
+            echo '### API compatibility: UBI '"${UBI}"' / '"${VARIANT}"
+            echo '```'
+            podman run --rm --security-opt label=disable --entrypoint /bin/bash \
+              -v "${NAME}-sock:/var/run" -v "${PWD}/test:/test:ro" \
+              -e SOCK=/var/run/docker.sock "${IMAGE}" /test/api-compat.sh
+            echo '```'
+          } 2>&1 | tee -a "${GITHUB_STEP_SUMMARY}"
+
+      - name: Sidecar logs
+        if: always()
+        run: podman logs "${NAME}" 2>&1 | tail -n 100 || true
+
+      - name: Clean up
+        if: always()
+        run: |
+          podman rm -f "${NAME}" || true
+          podman volume rm -f "${NAME}-sock" "${NAME}-store" || true
+
+  cluster:
+    # OpenShift Local (CRC). Minishift runs OpenShift 3.x, which has no native sidecars.
+    if: github.event_name == 'workflow_dispatch' && inputs.run_cluster
+    needs: build
+    runs-on: ${{ fromJSON(vars.RHEL_CLUSTER_RUNS_ON || '["self-hosted","rhel","kvm"]') }}
+    timeout-minutes: 60
+    env:
+      UBI: "9"
+      HOST_USERS_FALSE: ${{ inputs.host_users_false }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check CRC is installed
+        run: |
+          command -v crc >/dev/null || { echo "::error::crc is not installed on this runner"; exit 1; }
+          crc version
+
+      - name: Start OpenShift Local
+        env:
+          CRC_PULL_SECRET: ${{ secrets.CRC_PULL_SECRET }}
+        run: |
+          test -n "${CRC_PULL_SECRET}" || { echo "::error::Set secret CRC_PULL_SECRET"; exit 1; }
+          umask 077
+          printf '%s' "${CRC_PULL_SECRET}" > "${RUNNER_TEMP}/pull-secret.txt"
+          crc config set cpus 6
+          crc config set memory 14336
+          crc setup
+          crc start -p "${RUNNER_TEMP}/pull-secret.txt"
+          rm -f "${RUNNER_TEMP}/pull-secret.txt"
+
+      - name: Log in and check the Kubernetes version
+        run: |
+          eval "$(crc oc-env)"
+          oc login -u kubeadmin -p "$(cat ~/.crc/machines/crc/kubeadmin-password)" https://api.crc.testing:6443 --insecure-skip-tls-verify=true
+          minor="$(oc get --raw /version | jq -r '.minor' | tr -dc '0-9')"
+          echo "Kubernetes minor version: ${minor}"
+          [[ "${minor}" -ge 29 ]] || { echo "::error::native sidecars need Kubernetes 1.29 or newer"; exit 1; }
+
+      - name: Deploy the test pod
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          eval "$(crc oc-env)"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:ubi${UBI}-${GITHUB_SHA}"
+          oc new-project dbtest
+          oc create serviceaccount dbtest
+          # Broad on purpose for a first run (seccomp Unconfined, spc_t). Narrow it once it works.
+          oc adm policy add-scc-to-user privileged -z dbtest -n dbtest
+          oc create secret docker-registry ghcr --docker-server=ghcr.io \
+            --docker-username="${GITHUB_ACTOR}" --docker-password="${GH_TOKEN}"
+          oc create configmap dbtest-scripts --from-file=api-compat.sh=test/api-compat.sh
+          if [[ "${HOST_USERS_FALSE}" == "true" ]]; then hu="  hostUsers: false"; else hu=""; fi
+          sed -e "s#__IMAGE__#${image}#g" -e "s#^__HOST_USERS__\$#${hu}#" test/cluster-pod.yaml \
+            | oc apply -f -
+
+      - name: Wait for the test pod
+        run: |
+          eval "$(crc oc-env)"
+          for _ in $(seq 1 180); do
+            phase="$(oc get pod dbtest -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+            [[ "${phase}" == Succeeded || "${phase}" == Failed ]] && break
+            sleep 5
+          done
+          echo "pod phase: ${phase:-unknown}"
+          {
+            echo '### Cluster test (OpenShift Local)'
+            echo '```'
+            oc logs dbtest -c test 2>&1 || true
+            echo '```'
+          } | tee -a "${GITHUB_STEP_SUMMARY}"
+          oc logs dbtest -c podman-api 2>&1 | tail -n 50 || true
+          [[ "${phase}" == Succeeded ]]
+
+      - name: Tear down
+        if: always()
+        run: |
+          eval "$(crc oc-env)" || true
+          oc delete project dbtest --wait=false || true
+          crc stop || true
+          crc delete -f || true
