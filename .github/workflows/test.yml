@@ -35,7 +35,7 @@ jobs:
   build:
     # Self-hosted runners must not run code from forks.
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: ${{ fromJSON(vars.RHEL_RUNS_ON || '["self-hosted","rhel"]') }}
+    runs-on: ${{ fromJSON(vars.RHEL_RUNS_ON || '["ubuntu-latest"]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,14 +43,32 @@ jobs:
     env:
       RUNNER_VERSION: ${{ vars.RUNNER_VERSION }}
       RUNNER_SHA256: ${{ vars.RUNNER_SHA256 }}
+      GH_TOKEN: ${{ github.token }}
       UBI: ${{ matrix.ubi }}
     steps:
       - uses: actions/checkout@v4
 
+      - name: Resolve runner release
+        run: |
+          if [[ -z "${RUNNER_VERSION}" || -z "${RUNNER_SHA256}" ]]; then
+            body="$(gh api repos/actions/runner/releases/latest)"
+            RUNNER_VERSION="$(jq -r '.tag_name' <<<"${body}" | sed 's/^v//')"
+            RUNNER_SHA256="$(jq -r '.body' <<<"${body}" | grep -oP '(?<=<!-- BEGIN SHA linux-x64 -->)[0-9a-f]{64}')"
+          fi
+          test -n "${RUNNER_VERSION}" && test -n "${RUNNER_SHA256}" \
+            || { echo "::error::could not resolve runner version and checksum"; exit 1; }
+          echo "RUNNER_VERSION=${RUNNER_VERSION}" >> "${GITHUB_ENV}"
+          echo "RUNNER_SHA256=${RUNNER_SHA256}" >> "${GITHUB_ENV}"
+          echo "runner ${RUNNER_VERSION} ${RUNNER_SHA256}"
+
+      - name: Prepare rootless podman (hosted Ubuntu)
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          grep -q "^$(id -un):" /etc/subuid || sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
+
       - name: Check prerequisites
         run: |
-          test -n "${RUNNER_VERSION}" && test -n "${RUNNER_SHA256}" \
-            || { echo "::error::Set repository variables RUNNER_VERSION and RUNNER_SHA256"; exit 1; }
           podman --version
           [[ "$(id -u)" != 0 ]] || echo "::warning::runner is root; rootless behavior is not being tested"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:ubi${UBI}-${GITHUB_SHA}" >> "${GITHUB_ENV}"
@@ -87,7 +105,7 @@ jobs:
 
   api-compat:
     needs: build
-    runs-on: ${{ fromJSON(vars.RHEL_RUNS_ON || '["self-hosted","rhel"]') }}
+    runs-on: ${{ fromJSON(vars.RHEL_RUNS_ON || '["ubuntu-latest"]') }}
     strategy:
       fail-fast: false
       matrix:
@@ -99,6 +117,12 @@ jobs:
       VARIANT: ${{ matrix.variant }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Prepare rootless podman (hosted Ubuntu)
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          grep -q "^$(id -un):" /etc/subuid || sudo usermod --add-subuids 100000-165535 --add-subgids 100000-165535 "$(id -un)"
 
       - name: Pull image
         env:
