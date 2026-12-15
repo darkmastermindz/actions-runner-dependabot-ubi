@@ -1,0 +1,78 @@
+# gha-runner-scale-set values for the Dependabot scale set.
+#
+#   helm install dependabot --namespace arc-runners --create-namespace \
+#     -f values.yaml oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set
+#
+# The Helm release name must be "dependabot": that is how Dependabot jobs target the runner.
+# containerMode is left empty on purpose. The custom pod template below replaces the stock
+# dind template, with rootless podman standing in for dockerd.
+
+githubConfigUrl: "https://github.com/YOUR-ORG/YOUR-REPO"
+githubConfigSecret: dependabot-gh-secret      # kubectl create secret generic ... in arc-runners
+runnerScaleSetName: dependabot
+minRunners: 0
+maxRunners: 5
+
+template:
+  spec:
+    # Enable once everything works without it (needs Linux 6.3+, runc 1.2+, containerd 2.0+
+    # or CRI-O 1.25+). Nested user namespaces under it are untested.
+    # hostUsers: false
+    securityContext:
+      fsGroup: 1001
+    initContainers:
+      # 1) Optional: fill local storage with the pinned Dependabot images using skopeo.
+      - name: preload
+        image: ghcr.io/darkmastermindz/actions-runner-dependabot-ubi:ubi9-RUNNER_VERSION
+        args: ["preload", "/etc/dependabot/images.txt"]
+        securityContext: &rootless
+          runAsUser: 1001
+          runAsGroup: 1001
+          allowPrivilegeEscalation: true      # newuidmap/newgidmap are file-cap helpers
+          seccompProfile: {type: Unconfined}
+          appArmorProfile: {type: Unconfined}
+          capabilities:
+            drop: ["ALL"]
+            add: ["SETUID", "SETGID"]
+        volumeMounts:
+          - {name: containers, mountPath: /home/runner/.local/share/containers}
+          - {name: image-list, mountPath: /etc/dependabot}
+
+      # 2) Native sidecar: Docker-compatible API on /var/run/docker.sock.
+      - name: podman-api
+        image: ghcr.io/darkmastermindz/actions-runner-dependabot-ubi:ubi9-RUNNER_VERSION
+        args: ["podman-api"]
+        restartPolicy: Always                 # makes this a native sidecar
+        securityContext: *rootless
+        startupProbe:
+          exec:
+            command: ["curl", "-fsS", "--unix-socket", "/var/run/docker.sock", "http://d/_ping"]
+          periodSeconds: 2
+          failureThreshold: 30
+        volumeMounts:
+          - {name: docker-sock, mountPath: /var/run}
+          - {name: work, mountPath: /home/runner/_work}
+          - {name: containers, mountPath: /home/runner/.local/share/containers}
+
+    containers:
+      - name: runner
+        image: ghcr.io/darkmastermindz/actions-runner-dependabot-ubi:ubi9-RUNNER_VERSION
+        args: ["runner"]
+        env:
+          - {name: DOCKER_HOST, value: unix:///var/run/docker.sock}
+        securityContext:
+          runAsUser: 1001
+          runAsGroup: 1001
+          allowPrivilegeEscalation: false
+          capabilities: {drop: ["ALL"]}
+        volumeMounts:
+          - {name: docker-sock, mountPath: /var/run}
+          - {name: work, mountPath: /home/runner/_work}
+
+    volumes:
+      - {name: docker-sock, emptyDir: {}}
+      - {name: work, emptyDir: {}}
+      - {name: containers, emptyDir: {}}      # vfs storage is large; set ephemeral-storage limits
+      - name: image-list
+        configMap:
+          name: dependabot-images             # kubectl create configmap dependabot-images --from-file=images.txt

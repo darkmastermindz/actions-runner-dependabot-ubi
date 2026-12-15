@@ -1,0 +1,5 @@
+# Take the exact VERSION@SHA values from dependabot-action's docker/containers.json
+# for the release you run. Replace every placeholder below. Add one updater per ecosystem.
+ghcr.io/github/dependabot-update-job-proxy/dependabot-update-job-proxy:VERSION@sha256:REPLACE_ME
+ghcr.io/dependabot/dependabot-updater-npm:VERSION@sha256:REPLACE_ME
+ghcr.io/dependabot/dependabot-updater-github-actions:VERSION@sha256:REPLACE_ME
