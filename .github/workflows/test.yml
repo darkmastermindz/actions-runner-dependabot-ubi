@@ -111,7 +111,8 @@ jobs:
       matrix:
         ubi: [8, 9, 10]
         # restricted: no tun device, like a plain pod.  tun: /dev/net/tun passed through.
-        variant: [restricted, tun]
+        # tun-unmasked: tun plus unmasked /proc/sys (what procMount: Unmasked does in a pod).
+        variant: [restricted, tun, tun-unmasked]
     env:
       UBI: ${{ matrix.ubi }}
       VARIANT: ${{ matrix.variant }}
@@ -140,7 +141,10 @@ jobs:
           podman volume create "${NAME}-sock"
           podman volume create "${NAME}-store"
           extra=()
-          if [[ "${VARIANT}" == tun ]]; then extra+=(--device /dev/net/tun); fi
+          case "${VARIANT}" in
+            tun) extra+=(--device /dev/net/tun) ;;
+            tun-unmasked) extra+=(--device /dev/net/tun --security-opt unmask=ALL) ;;
+          esac
           podman run -d --name "${NAME}" \
             --security-opt seccomp=unconfined --security-opt label=disable \
             --cap-drop=ALL --cap-add=SETUID --cap-add=SETGID \

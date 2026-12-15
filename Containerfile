@@ -33,6 +33,8 @@ RUN dnf -y install --setopt=install_weak_deps=0 --nodocs \
  && for p in fuse-overlayfs slirp4netns passt; do \
       dnf -y install --setopt=install_weak_deps=0 --nodocs "$p" || echo "optional package $p not available on UBI${UBI}"; \
     done \
+ && (dnf -y install --setopt=install_weak_deps=0 --nodocs crun || echo "crun not available on UBI${UBI}") \
+ && if command -v crun >/dev/null; then mkdir -p /etc/containers/containers.conf.d && printf '[engine]\nruntime = "crun"\n' > /etc/containers/containers.conf.d/10-runtime.conf; fi \
  && dnf -y reinstall shadow-utils \
  && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
