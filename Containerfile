@@ -35,6 +35,7 @@ RUN dnf -y install --setopt=install_weak_deps=0 --nodocs \
     done \
  && (dnf -y install --setopt=install_weak_deps=0 --nodocs crun || echo "crun not available on UBI${UBI}") \
  && if command -v crun >/dev/null; then mkdir -p /etc/containers/containers.conf.d && printf '[engine]\nruntime = "crun"\n' > /etc/containers/containers.conf.d/10-runtime.conf; fi \
+ && if [ "${UBI}" = 8 ]; then printf '[containers]\nseccomp_profile = "unconfined"\n' > /etc/containers/containers.conf.d/20-ubi8.conf; fi \
  && dnf -y reinstall shadow-utils \
  && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
