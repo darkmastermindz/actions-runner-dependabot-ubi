@@ -74,11 +74,13 @@ Findings come from reading `dependabot-action` source and vendor docs. None has 
   equivalent is a tun device plus `procMount: Unmasked` (which needs `hostUsers: false`).
   The name-filtered network list and the 404 for a missing image both pass. Whether the 8 GiB limit is
   enforced, rather than accepted, was not checked.
-- **UBI 8 (podman 4.9):** with runc, container create fails ("runtime runc is not compatible with
-  NoCgroups"). With crun (now installed and selected by the image) create passes but start fails
-  ("crun: mount_setattr `/sys`: Function not implemented"). UBI 8 is unresolved.
-- **Still unverified:** the message text for a missing image is "No such image" (capital N);
-  `dependabot-action` pulls only when the error contains lowercase "no such image". Check dockerode.
+- **UBI 8 (podman 4.9): not working.** With runc, container create fails ("runtime runc is not compatible
+  with NoCgroups"). With crun (installed and selected by the image) create passes but start fails
+  ("crun: mount_setattr `/sys`: Function not implemented"). Setting the inner seccomp profile to
+  unconfined did not change this. Use UBI 9 or 10 for the Dependabot runner; Dependabot only needs the
+  Docker API, so the runner image does not have to match your build targets.
+- **Missing-image check is fine:** podman's text is "No such image", but dockerode's `inspect` maps a 404
+  to "no such image", which is what `dependabot-action` matches, so it will pull.
 - **Package availability:** podman, buildah and skopeo install on UBI 8, 9 and 10. fuse-overlayfs is on
   all three; passt is on 9 and 10 only.
 - **Untested:** nested rootless podman under `hostUsers: false`, and whether the 50,000-ID subuid range
