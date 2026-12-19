@@ -48,6 +48,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Storage driver selection test
+        if: matrix.ubi == 9
+        run: bash test/storage-conf.sh
+
       - name: Resolve runner release
         run: |
           if [[ -z "${RUNNER_VERSION}" || -z "${RUNNER_SHA256}" ]]; then

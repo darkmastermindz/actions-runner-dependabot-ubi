@@ -15,6 +15,9 @@ FROM registry.access.redhat.com/ubi${UBI}/ubi:latest
 ARG UBI
 ARG RUNNER_VERSION
 ARG RUNNER_SHA256
+# Subordinate ID range for rootless podman (see the runner user below).
+ARG SUBID_START=10000
+ARG SUBID_COUNT=50000
 
 LABEL org.opencontainers.image.title="dependabot-runner-ubi${UBI}" \
       org.opencontainers.image.description="GitHub Actions runner for Dependabot on ARC, with podman/buildah/skopeo" \
@@ -38,12 +41,16 @@ RUN dnf -y install --setopt=install_weak_deps=0 --nodocs \
  && dnf -y reinstall shadow-utils \
  && dnf clean all && rm -rf /var/cache/dnf /var/cache/yum
 
-# Unprivileged runner user plus a subuid/subgid range for rootless podman. The range stays
-# below 65536 so it also fits inside a pod user namespace (hostUsers: false).
+# Unprivileged runner user plus a subuid/subgid range for rootless podman. The range must end
+# at or below 65536 so it also fits inside a pod user namespace (hostUsers: false), and it must
+# not overlap the runner's own uid 1001. The build fails if either rule is broken.
+RUN test "${SUBID_START}" -gt 1001 \
+ && test $((SUBID_START + SUBID_COUNT)) -le 65536 \
+ || { echo "SUBID_START must be above 1001 and SUBID_START+SUBID_COUNT at most 65536" >&2; exit 1; }
 RUN useradd --uid 1001 --create-home --home-dir /home/runner --shell /bin/bash runner \
  && sed -i '/^runner:/d' /etc/subuid /etc/subgid \
- && echo "runner:10000:50000" >> /etc/subuid \
- && echo "runner:10000:50000" >> /etc/subgid \
+ && echo "runner:${SUBID_START}:${SUBID_COUNT}" >> /etc/subuid \
+ && echo "runner:${SUBID_START}:${SUBID_COUNT}" >> /etc/subgid \
  && mkdir -p /home/runner/_work /home/runner/.config/containers /home/runner/.local/share/containers /etc/dependabot \
  && chown -R runner:runner /home/runner
 
