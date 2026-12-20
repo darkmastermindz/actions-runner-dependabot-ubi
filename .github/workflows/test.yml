@@ -96,6 +96,29 @@ jobs:
             rpm -q podman buildah skopeo fuse-overlayfs passt slirp4netns || true
           '
 
+      - name: Storage auto mode without /dev/fuse falls back to vfs
+        run: |
+          out="$(podman run --rm -e PODMAN_STORAGE_DRIVER=auto "${IMAGE}" storage-conf 2>&1)"
+          echo "${out}"
+          grep -q 'driver = "vfs"' <<<"${out}"
+          ! grep -q 'mount_program' <<<"${out}"
+
+      - name: Storage auto mode with /dev/fuse
+        run: |
+          if [[ ! -c /dev/fuse ]]; then
+            echo "::notice::no /dev/fuse on this runner; skipping"; exit 0
+          fi
+          out="$(podman run --rm --device /dev/fuse -e PODMAN_STORAGE_DRIVER=auto "${IMAGE}" storage-conf 2>&1)"
+          echo "${out}"
+          if podman run --rm --entrypoint /bin/bash "${IMAGE}" -c 'test -x /usr/bin/fuse-overlayfs'; then
+            # fuse-overlayfs is installed in this UBI image: auto must pick it.
+            grep -q 'driver = "overlay"' <<<"${out}"
+            grep -q 'mount_program = "/usr/bin/fuse-overlayfs"' <<<"${out}"
+          else
+            echo "::notice::fuse-overlayfs is not packaged for UBI ${UBI}; auto must fall back to vfs"
+            grep -q 'driver = "vfs"' <<<"${out}"
+          fi
+
       - name: Push image
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
