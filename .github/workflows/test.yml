@@ -191,15 +191,31 @@ jobs:
 
       - name: Run API compatibility test
         run: |
-          set -o pipefail
+          # This matrix records where containers can start, so each cell has an expected result.
+          # Known findings: without /dev/net/tun pasta cannot start (restricted); with masked
+          # /proc/sys netavark cannot set forwarding (tun); UBI 8 fails with a conmon error even
+          # when unmasked. Only tun plus unmasked /proc/sys on UBI 9 and 10 works. The job fails
+          # when a cell stops matching its expectation, in either direction.
+          case "${UBI}-${VARIANT}" in
+            9-tun-unmasked|10-tun-unmasked) expect=pass ;;
+            *) expect=fail ;;
+          esac
+          set +e
           {
-            echo '### API compatibility: UBI '"${UBI}"' / '"${VARIANT}"
+            echo '### API compatibility: UBI '"${UBI}"' / '"${VARIANT}"' (expected: '"${expect}"')'
             echo '```'
             podman run --rm --security-opt label=disable --entrypoint /bin/bash \
               -v "${NAME}-sock:/var/run" -v "${PWD}/test:/test:ro" \
               -e SOCK=/var/run/docker.sock "${IMAGE}" /test/api-compat.sh
+            echo "exit code: $?"
             echo '```'
-          } 2>&1 | tee -a "${GITHUB_STEP_SUMMARY}"
+          } 2>&1 | tee -a "${GITHUB_STEP_SUMMARY}" | tee "${RUNNER_TEMP}/api-compat.out"
+          if grep -q '^exit code: 0$' "${RUNNER_TEMP}/api-compat.out"; then actual=pass; else actual=fail; fi
+          echo "expected=${expect} actual=${actual}"
+          if [[ "${actual}" != "${expect}" ]]; then
+            echo "::error::UBI ${UBI} / ${VARIANT} expected ${expect} but got ${actual}; update the expectation if this is a real change"
+            exit 1
+          fi
 
       - name: Sidecar logs
         if: always()
