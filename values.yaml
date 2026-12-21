@@ -25,6 +25,13 @@ template:
       - name: preload
         image: ghcr.io/darkmastermindz/actions-runner-dependabot-ubi:ubi9-RUNNER_VERSION
         args: ["preload", "/etc/dependabot/images.txt"]
+        # Faster storage than the default vfs: set PODMAN_STORAGE_DRIVER=auto on BOTH preload and
+        # podman-api, and give both a /dev/fuse device (see "Storage drivers" in the README).
+        # With no /dev/fuse, auto falls back to vfs. Example, with a device plugin:
+        # env:
+        #   - {name: PODMAN_STORAGE_DRIVER, value: auto}
+        # resources:
+        #   limits: {example.com/fuse: 1}       # your cluster's /dev/fuse resource name
         securityContext: &rootless
           runAsUser: 1001
           runAsGroup: 1001

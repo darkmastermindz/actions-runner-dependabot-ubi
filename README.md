@@ -34,13 +34,35 @@ Rebuild on every runner release and on every Container Tools advisory. Promote b
    The release name must be `dependabot`.
 3. Enable "Dependabot on self-hosted runners" under Settings > Advanced Security > Dependabot.
 
+## Storage drivers and subuid/subgid
+
+`PODMAN_STORAGE_DRIVER` selects the storage driver. The image default is `vfs`.
+
+| Value | Behavior |
+|-------|----------|
+| `vfs` | Works anywhere, but copies every layer, so it is slow and uses a lot of disk. |
+| `overlay` | Native rootless overlay (needs a recent kernel). With `PODMAN_FUSE_OVERLAYFS=1` it uses `fuse-overlayfs`, which needs `/dev/fuse` in the container. |
+| `auto` | `overlay` with `fuse-overlayfs` when `/dev/fuse` is a usable device and `fuse-overlayfs` is installed, otherwise `vfs` (logged to stderr). |
+
+- `preload` and `podman-api` share the storage volume, so give both the same setting and the same
+  `/dev/fuse` access. A mismatch makes the second container see storage it cannot read.
+- A pod only gets `/dev/fuse` if the cluster provides it, for example through a device plugin or a
+  runtime-level device allowlist. Check what your cluster supports; the image cannot add the device.
+- `entrypoint.sh storage-conf` prints the config that would be used, and `test/storage-conf.sh`
+  tests the selection logic without containers.
+- The `runner` user gets a subuid/subgid range of `SUBID_COUNT` IDs (default 50000) starting at
+  `SUBID_START` (default 10000). The build fails unless `SUBID_START` is above 1001 and the range ends
+  at or below 65536, so it also fits a pod user namespace (`hostUsers: false`). Confirm inside a
+  running container with `podman unshare cat /proc/self/uid_map`.
+
 ## Test order (nothing here has been run on a cluster yet)
 
 1. Start without `hostUsers: false`. Confirm the sidecar passes its startup probe and
    `curl --unix-socket /var/run/docker.sock http://d/info` works from the runner container.
 2. Trigger a Dependabot run for one npm or github-actions repo.
 3. Then enable `hostUsers: false` and repeat.
-4. Then try `PODMAN_STORAGE_DRIVER=overlay` (with `PODMAN_FUSE_OVERLAYFS=1` only if `/dev/fuse` exists).
+4. Then try `PODMAN_STORAGE_DRIVER=auto` on a cluster that provides `/dev/fuse`, and check the sidecar
+   log for `storage: driver=overlay fuse-overlayfs=1`.
 
 ## Automated tests
 
